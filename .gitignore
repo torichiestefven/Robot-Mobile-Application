@@ -1,0 +1,29 @@
+
+# ROS2 generated files
+**/build/
+**/install/
+**/log/
+
+# Python
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Flutter generated files
+**/.dart_tool/
+**/flutter_*.png
+**/generated_plugin_registrant.dart
+
+# Virtual environment
+**/.venv/
+**/venv/
+
+# IDE
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
