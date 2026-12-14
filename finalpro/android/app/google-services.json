@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "526189635723",
+    "project_id": "robot-mobile-application",
+    "storage_bucket": "robot-mobile-application.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:526189635723:android:4d8b97e3a62a34e0e3cc8e",
+        "android_client_info": {
+          "package_name": "com.example.finalpro"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDwhnttC_gZ7EGVsVZSoElGyWCDuWBkt9g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

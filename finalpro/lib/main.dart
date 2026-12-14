@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'dart:async';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'firebase_options.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 const rosUrl = 'ws://172.20.10.5:9090';
 //const rosUrl = 'ws://localhost/:9090';
@@ -20,6 +24,17 @@ class LogEntry {
   final String pallet; 
   final String pesan;
   LogEntry(this.waktu, this.pallet, this.pesan);
+  Map<String, dynamic> toMap() => {
+        'waktu': Timestamp.fromDate(waktu),
+        'pallet': pallet,
+        'pesan': pesan,
+      };
+
+  factory LogEntry.fromMap(Map<String, dynamic> m) => LogEntry(
+        (m['waktu'] as Timestamp).toDate(),
+        m['pallet'] as String,
+        m['pesan'] as String,
+      );
 }
 
 String dua(int n) => n.toString().padLeft(2, '0');
@@ -32,7 +47,14 @@ Color warnaPallet(String nama) {
   return Colors.blueGrey;
 }
 
-void main() => runApp(const RobotApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
+  await FirebaseAuth.instance.signOut(); 
+  runApp(const RobotApp());
+}
 
 class RobotApp extends StatelessWidget {
   const RobotApp({super.key});
@@ -57,7 +79,7 @@ class RobotApp extends StatelessWidget {
               fontWeight: FontWeight.w700),
         ),
       ),
-      home: const PanelPage(),
+      home: const AuthGate(),
     );
   }
 }
@@ -258,7 +280,6 @@ class _PanelPageState extends State<PanelPage> {
   Conveyor conveyor = Conveyor.kosong;
   int pallet1 = 0; // jumlah terisi
   int pallet2 = 0;
-  final List<LogEntry> logs = []; 
   Timer? _timerPindah;
   final AudioPlayer _player = AudioPlayer();
   WebSocketChannel? channel;
@@ -267,6 +288,7 @@ class _PanelPageState extends State<PanelPage> {
   @override
   void initState() {
     super.initState();
+    muatState();
     sambungRos();
   }
 
@@ -355,9 +377,49 @@ class _PanelPageState extends State<PanelPage> {
     super.dispose();
   }
   void tambahLog(String pallet, String pesan) {
-    logs.insert(0, LogEntry(DateTime.now(), pallet, pesan));
-  }
+  _kirimLog(LogEntry(DateTime.now(), pallet, pesan));
+}
 
+Future<void> _kirimLog(LogEntry e) async {
+  try {
+    await FirebaseFirestore.instance.collection('logs').add(e.toMap());
+  } catch (err) {
+    debugPrint('Gagal simpan log: $err');
+  }
+}
+
+Future<void> simpanState() async {
+  try {
+    await FirebaseFirestore.instance
+        .collection('status')
+        .doc('pallet')
+        .set({
+      'pallet1': pallet1,
+      'pallet2': pallet2,
+      'diperbarui': FieldValue.serverTimestamp(),
+    });
+  } catch (err) {
+    debugPrint('Gagal simpan status: $err');
+  }
+}
+Future<void> muatState() async {
+  debugPrint('muatState, login sebagai: ${FirebaseAuth.instance.currentUser?.email}');
+  try {
+    final doc = await FirebaseFirestore.instance
+        .collection('status')
+        .doc('pallet')
+        .get();
+    final d = doc.data();
+    if (d == null || !mounted) return;
+    setState(() {
+      pallet1 = (d['pallet1'] as num?)?.toInt() ?? 0;
+      pallet2 = (d['pallet2'] as num?)?.toInt() ?? 0;
+    });
+    sinkronSuara();
+  } catch (err) {
+    debugPrint('Gagal muat status: $err');
+  }
+}
   void toggleRobot(bool nilai) {
     warnaTerakhir = 'none';
     setState(() {
@@ -406,6 +468,7 @@ class _PanelPageState extends State<PanelPage> {
           k == 9 ? 'Slot 9 terisi, pallet penuh' : 'Slot $k terisi');
     });
     sinkronSuara();
+    simpanState();
   }
 
   void replacePalet() {
@@ -420,6 +483,7 @@ class _PanelPageState extends State<PanelPage> {
       }
       bisu = false; 
     });
+    simpanState();
     sinkronSuara();
     mulaiPemindahan();
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -467,6 +531,7 @@ class _PanelPageState extends State<PanelPage> {
       restarting = false;
       tambahLog('Sistem', 'Sistem di-restart, semua pallet kosong');
     });
+    simpanState();
     sinkronSuara();
   }
 
@@ -477,12 +542,14 @@ class _PanelPageState extends State<PanelPage> {
         title: const Text('Panel Robot Palet'),
         actions: [
           TextButton.icon(
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => AdminPage(logs: logs)),
-            ),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminPage())),
             icon: const Icon(Icons.admin_panel_settings),
             label: const Text('Panel Admin'),
+          ),
+          IconButton(
+            tooltip: 'Keluar',
+            icon: const Icon(Icons.logout),
+            onPressed: () => FirebaseAuth.instance.signOut(),
           ),
           const SizedBox(width: 8),
         ],
@@ -809,112 +876,154 @@ class PalletCard extends StatelessWidget {
 
 //admin page
 class AdminPage extends StatefulWidget {
-  final List<LogEntry> logs; // nanti: ganti dengan data dari Firebase
-  const AdminPage({super.key, required this.logs});
+  const AdminPage({super.key});
 
   @override
   State<AdminPage> createState() => _AdminPageState();
 }
 
 class _AdminPageState extends State<AdminPage> {
+  @override
+  void initState() {
+    super.initState();
+    debugPrint('Login sebagai: ${FirebaseAuth.instance.currentUser?.email}');
+  }
   String filter = 'Semua';
 
-  // Log terbaru milik satu pallet (log terbaru ada di indeks 0)
-  LogEntry? terbaru(String nama) {
-    for (final e in widget.logs) {
+  // Aliran data langsung dari Firebase, log terbaru di atas
+  final Stream<QuerySnapshot<Map<String, dynamic>>> _stream = FirebaseFirestore
+      .instance
+      .collection('logs')
+      .orderBy('waktu', descending: true)
+      .limit(500)
+      .snapshots();
+
+  LogEntry? terbaru(List<LogEntry> semua, String nama) {
+    for (final e in semua) {
       if (e.pallet == nama) return e;
     }
     return null;
   }
 
+  Widget chipKoneksi(AsyncSnapshot snap) {
+    if (snap.hasError) {
+    final err = snap.error;
+    final kode = err is FirebaseException ? err.code : 'error';
+    debugPrint('Firestore error: ${snap.error}');
+    return Chip(
+      avatar: const Icon(Icons.cloud_off, size: 18),
+      label: Text('Gagal: $kode'),
+    );
+  }
+    if (!snap.hasData) {
+      return const Chip(
+          avatar: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2)),
+          label: Text('Menghubungkan...'));
+    }
+    return const Chip(
+        avatar: Icon(Icons.cloud_done, size: 18),
+        label: Text('Terhubung ke Firebase'));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final tampil = filter == 'Semua'
-        ? widget.logs
-        : widget.logs.where((e) => e.pallet == filter).toList();
-
     return Scaffold(
-      appBar: AppBar(title: const Text('Panel Admin')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text('Riwayat data',
-                            style: TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w800)),
-                      ),
-                      const Chip(
-                        avatar: Icon(Icons.cloud_off, size: 18),
-                        label: Text('Firebase belum terhubung'),
-                      ),
-                    ],
-                  ),
-                ),
-                // Update terbaru Pallet 1 dan Pallet 2
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                          child: UpdateTerbaru(
-                              nama: 'Pallet 1', entry: terbaru('Pallet 1'))),
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: UpdateTerbaru(
-                              nama: 'Pallet 2', entry: terbaru('Pallet 2'))),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Wrap(
-                      spacing: 8,
-                      children: ['Semua', 'Pallet 1', 'Pallet 2', 'Sistem']
-                          .map((nama) => ChoiceChip(
-                                label: Text(nama),
-                                selected: filter == nama,
-                                onSelected: (_) =>
-                                    setState(() => filter = nama),
-                              ))
-                          .toList(),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: tampil.isEmpty
-                      ? const Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.history,
-                                  size: 48, color: Colors.black26),
-                              SizedBox(height: 8),
-                              Text('Belum ada log',
-                                  style: TextStyle(color: Colors.black45)),
-                            ],
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: _stream,
+              builder: (context, snap) {
+                final semua = (snap.data?.docs ?? [])
+                    .map((d) => LogEntry.fromMap(d.data()))
+                    .toList();
+                final tampil = filter == 'Semua'
+                    ? semua
+                    : semua.where((e) => e.pallet == filter).toList();
+
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text('Riwayat data',
+                                style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800)),
                           ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                          itemCount: tampil.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (context, i) =>
-                              LogCell(entry: tampil[i]),
+                          chipKoneksi(snap),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                              child: UpdateTerbaru(
+                                  nama: 'Pallet 1',
+                                  entry: terbaru(semua, 'Pallet 1'))),
+                          const SizedBox(width: 12),
+                          Expanded(
+                              child: UpdateTerbaru(
+                                  nama: 'Pallet 2',
+                                  entry: terbaru(semua, 'Pallet 2'))),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          children: ['Semua', 'Pallet 1', 'Pallet 2', 'Sistem']
+                              .map((nama) => ChoiceChip(
+                                    label: Text(nama),
+                                    selected: filter == nama,
+                                    onSelected: (_) =>
+                                        setState(() => filter = nama),
+                                  ))
+                              .toList(),
                         ),
-                ),
-              ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: tampil.isEmpty
+                          ? const Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.history,
+                                      size: 48, color: Colors.black26),
+                                  SizedBox(height: 8),
+                                  Text('Belum ada log',
+                                      style:
+                                          TextStyle(color: Colors.black45)),
+                                ],
+                              ),
+                            )
+                          : ListView.separated(
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                              itemCount: tampil.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (context, i) =>
+                                  LogCell(entry: tampil[i]),
+                            ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -1006,6 +1115,175 @@ class LogCell extends StatelessWidget {
           Text(entry.pallet,
               style: TextStyle(color: warna, fontWeight: FontWeight.w800)),
         ],
+      ),
+    );
+  }
+}
+
+// login
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+              body: Center(child: CircularProgressIndicator()));
+        }
+        if (snap.hasData) return const PanelPage();
+        return const LoginPage();
+      },
+    );
+  }
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final _email = TextEditingController();
+  final _pass = TextEditingController();
+  bool _loading = false;
+  bool _lihat = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _pass.dispose();
+    super.dispose();
+  }
+
+  String _pesan(String code) {
+    switch (code) {
+      case 'invalid-email':
+        return 'Format email salah';
+      case 'user-not-found':
+      case 'wrong-password':
+      case 'invalid-credential':
+      case 'invalid-login-credentials':
+        return 'Email atau password salah';
+      case 'user-disabled':
+        return 'Akun ini dinonaktifkan';
+      case 'too-many-requests':
+        return 'Terlalu banyak percobaan, coba lagi nanti';
+      case 'network-request-failed':
+        return 'Tidak ada koneksi internet';
+      default:
+        return 'Gagal masuk ($code)';
+    }
+  }
+
+  Future<void> _masuk() async {
+    final email = _email.text.trim();
+    final pass = _pass.text;
+    if (email.isEmpty || pass.isEmpty) {
+      setState(() => _error = 'Email dan password wajib diisi');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await FirebaseAuth.instance
+          .signInWithEmailAndPassword(email: email, password: pass);
+      // Berhasil: AuthGate otomatis pindah ke PanelPage
+    } on FirebaseAuthException catch (e) {
+      if (mounted) setState(() => _error = _pesan(e.code));
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Terjadi kesalahan. Coba lagi.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Panel(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Icon(Icons.precision_manufacturing,
+                        size: 44,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(height: 12),
+                    const Text('Panel Robot Palet',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 22, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    const Text('Masuk untuk melanjutkan',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.black54)),
+                    const SizedBox(height: 24),
+                    TextField(
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Email',
+                        prefixIcon: Icon(Icons.email_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _pass,
+                      obscureText: !_lihat,
+                      onSubmitted: (_) => _masuk(),
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(_lihat
+                              ? Icons.visibility_off
+                              : Icons.visibility),
+                          onPressed: () => setState(() => _lihat = !_lihat),
+                        ),
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 12),
+                      Text(_error!,
+                          style: TextStyle(color: Colors.red.shade700)),
+                    ],
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: _loading ? null : _masuk,
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(50)),
+                      child: _loading
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                          : const Text('Masuk'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
